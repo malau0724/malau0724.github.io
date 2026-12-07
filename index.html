@@ -79,6 +79,7 @@ details summary{cursor:pointer}
 #camBox{display:none;margin-top:10px}
 #camBox video{width:100%;max-width:520px;border-radius:10px;background:#000}
 .kpis.k4{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+table.ftab{min-width:860px}table.ftab td,table.ftab th{white-space:nowrap}table.ftab td:last-child{white-space:normal;min-width:200px}
 .kpi.hi{background:var(--acc2)}
 tr.tot td{border-top:2px solid var(--line)}
 /* 圖表（配色依 dataviz 參考色盤：系列1 藍、系列2 橘；文字一律用文字色） */
@@ -11011,6 +11012,31 @@ function saveProgress(g,today){
  return {months:out,saved};
 }
 
+// ── 年度預估：已有的月計畫照用，還沒建立的月份用「依上月建立」的規則模擬（不寫入帳本） ──
+function forecast(Y,today){
+ today=today||todayStr();
+ const real=S;S=clone(real);
+ try{
+  const have=new Set(real.budgets.map(b=>b.month));
+  const last=real.budgets.map(b=>b.month).sort().pop();
+  let m=last&&last<Y+'-01'?nextMonth(last):Y+'-01';
+  for(;m<Y+'-01';m=nextMonth(m))newPlan(m);
+  const rows=[];
+  for(let i=1;i<=12;i++){
+   const M=`${Y}-${pad(i)}`,b=planOf(M)||newPlan(M),p=planStat(b,today);
+   const g=k=>p.G[k]?p.G[k].proj:0;
+   rows.push({M,est:!have.has(M),ended:p.ended,started:p.started,open:p.open.v,
+    inc:p.incProj,incs:p.inc.map(r=>({name:r.l.name,amount:r.proj,once:!!r.l.once})).concat(p.incOut.map(t=>({name:t.cat,amount:t.amount,once:true}))),
+    fixed:g('fixed'),card:g('card'),daily:g('daily'),plan:g('plan')+p.extra,out:p.outProj+p.extra,
+    net:p.incProj-p.outProj-p.extra,end:p.cashEnd,
+    funds:p.rows.filter(r=>r.l.fund).map(r=>({name:r.l.name,amount:r.proj})),
+    big:p.rows.filter(r=>r.l.once&&!r.l.fund&&r.proj).map(r=>({name:r.l.name,amount:r.proj}))});
+  }
+  const start=rows[0].open,end=rows[11].end;
+  return {Y,rows,start,end,saved:end-start,inc:sum(rows,r=>r.inc),out:sum(rows,r=>r.out),est:rows.some(r=>r.est)};
+ }finally{S=real;}
+}
+
 </script>
 <script>
 /* 家庭記帳本：畫面、同步與發票（依賴 core.js） */
@@ -11645,8 +11671,11 @@ function renderStats(){
  const el=$('#t-stats');if(!el)return;
  const today=todayStr(),ms=monthsList();
  const ys=[...new Set(ms.map(m=>m.slice(0,4)))];
- if(!statM||!(ms.includes(statM)||ys.includes(statM)))statM=ms.find(m=>m<=monthOf(today))||ms[0];
- const sel=`<select id="stM">${ys.map(y=>`<option value="${y}" ${y===statM?'selected':''}>${y} 全年</option>`).join('')}${ms.map(m=>`<option ${m===statM?'selected':''}>${m}</option>`).join('')}</select>`;
+ const fy=[...new Set([today.slice(0,4),String(+today.slice(0,4)+1)])].filter(y=>y>today.slice(0,4)||today.slice(5,7)<'12');
+ if(statM&&statM[0]==='F'&&!fy.includes(statM.slice(1)))statM=null;
+ if(!statM||!(ms.includes(statM)||ys.includes(statM)||statM[0]==='F'))statM=ms.find(m=>m<=monthOf(today))||ms[0];
+ const sel=`<select id="stM">${fy.map(y=>`<option value="F${y}" ${'F'+y===statM?'selected':''}>${y} 預估</option>`).join('')}${ys.map(y=>`<option value="${y}" ${y===statM?'selected':''}>${y} 全年</option>`).join('')}${ms.map(m=>`<option ${m===statM?'selected':''}>${m}</option>`).join('')}</select>`;
+ if(statM[0]==='F'){renderForecast(el,statM.slice(1),sel);return;}
  if(statM.length===4){renderYear(el,statM,ms.filter(m=>m.startsWith(statM)).reverse(),sel);return;}
  const M=statM,st=statement(M);
  const net=st.totInc-st.totExp;
@@ -11704,6 +11733,27 @@ function bindSaveGoals(){
  document.querySelectorAll('[data-sg]').forEach(x=>x.onchange=()=>{const g=S.saveGoals[+x.dataset.sg],f=x.dataset.f;g[f]=f==='base'||f==='limit'?(x.value===''?null:Math.round(+x.value)):x.value;save();});
  document.querySelectorAll('[data-sgdel]').forEach(x=>x.onclick=()=>{S.saveGoals.splice(+x.dataset.sgdel,1);save();});
  const a=$('#sgAdd');if(a)a.onclick=()=>{S.saveGoals.push({cat:'飲料',base:null,limit:null,from:monthOf(todayStr())});save();};
+}
+function renderForecast(el,Y,sel){
+ const f=forecast(Y),R=f.rows;
+ const note=r=>[...r.incs.filter(x=>x.once).map(x=>`＋${x.name} ${fmt(x.amount)}`),...r.funds.map(x=>`−${x.name} ${fmt(x.amount)}`),...r.big.map(x=>`−${x.name} ${fmt(x.amount)}`)].join('、');
+ const mx=niceMax(Math.max(1,...R.flatMap(r=>[r.inc,r.out])));
+ const ex=niceMax(Math.max(1,...R.map(r=>r.end)));
+ const firstEst=R.find(r=>r.est);
+ let h=`<div class="row" style="margin-bottom:10px">${sel}<span class="mute">${Y} 年預估・${firstEst?`${+firstEst.M.slice(5)} 月起是依計畫推估`:'全部依月計畫'}</span></div>
+ <div class="kpis k4" style="margin-bottom:12px"><div class="kpi"><div class="l">年初銀行＋現金</div><div class="v">${fmt(f.start)}</div></div><div class="kpi"><div class="l">全年預計收入</div><div class="v">${fmt(f.inc)}</div></div><div class="kpi"><div class="l">全年預計支出</div><div class="v">${fmt(f.out)}</div></div><div class="kpi hi"><div class="l">全年可存下</div><div class="v ${f.saved<0?'neg':''}">${fmt(f.saved)}</div></div></div>
+ <p class="mute" style="margin:-4px 0 12px">年底預估銀行＋現金 <b>${fmt(f.end)}</b>。收入、獎金都是預估；支出照每月計畫（固定支出、每日餐飲、其他計畫、年度預存到期），沒有算計畫外的花費。</p>
+ <div class="card viz"><h2>每月預計收入與支出</h2><div class="legend"><span><i class="sw s1"></i>收入</span><span><i class="sw s2"></i>支出</span></div>
+ <div class="vchart">${yAxis(mx)}<div class="vplot">${vgrid()}<div class="vgroups">${R.map(r=>`<div class="vg">${[['s1','收入',r.inc],['s2','支出',r.out]].map(([c,n,v])=>`<div class="vc" ${tipAttr(fmt(v),`${r.M} ${n}${r.est?'（推估）':''}`)}><i class="${c}" style="height:${(v/mx*100).toFixed(2)}%"></i></div>`).join('')}</div>`).join('')}</div></div></div>
+ <div class="xax g" style="--n:${R.length}">${R.map(r=>`<span>${+r.M.slice(5)}</span>`).join('')}</div></div>
+ <div class="card viz"><h2>月底銀行＋現金（累積）</h2>
+ <div class="vchart">${yAxis(ex)}<div class="vplot">${vgrid()}<div class="vcols">${R.map((r,i)=>`<div class="vc" ${tipAttr(fmt(r.end),`${r.M} 月底${r.est?'（推估）':''}`)}>${i===R.length-1?`<b style="bottom:${(Math.max(0,r.end)/ex*100).toFixed(2)}%">${capLbl(r.end)}</b>`:''}<i class="s1" style="height:${(Math.max(0,r.end)/ex*100).toFixed(2)}%"></i></div>`).join('')}</div></div></div>
+ <div class="xax" style="--n:${R.length}">${R.map(r=>`<span>${+r.M.slice(5)}</span>`).join('')}</div></div>
+ <div class="card"><h2>每月明細</h2><table class="ftab"><tr><th>月份</th><th class="n">收入</th><th class="n">固定支出</th><th class="n">卡費</th><th class="n">每日餐飲</th><th class="n">其他計畫</th><th class="n">收支</th><th class="n">月底</th><th>大項</th></tr>
+ ${R.map(r=>`<tr><td>${+r.M.slice(5)} 月${r.est?' <span class="mute">估</span>':''}</td><td class="n">${fmt(r.inc)}</td><td class="n">${fmt(r.fixed)}</td><td class="n">${fmt(r.card)}</td><td class="n">${fmt(r.daily)}</td><td class="n">${fmt(r.plan)}</td><td class="n ${r.net<0?'neg':''}">${fmt(r.net)}</td><td class="n">${fmt(r.end)}</td><td class="mute">${esc(note(r))}</td></tr>`).join('')}
+ <tr class="tot"><td>全年</td><td class="n">${fmt(f.inc)}</td><td class="n">${fmt(sum(R,r=>r.fixed))}</td><td class="n">${fmt(sum(R,r=>r.card))}</td><td class="n">${fmt(sum(R,r=>r.daily))}</td><td class="n">${fmt(sum(R,r=>r.plan))}</td><td class="n">${fmt(f.saved)}</td><td class="n">${fmt(f.end)}</td><td></td></tr></table>
+ <p class="mute">「估」＝還沒建立月計畫，依上個月的計畫推估（薪金照上月、固定支出照「固定項目」、貸款還清後自動不算、年度預存到期月扣款、預計獎金入帳）。要改預估，請改月計畫、固定項目、年度預存或預計獎金。</p></div>`;
+ el.innerHTML=h;$('#stM').onchange=e=>{statM=e.target.value;renderStats();};
 }
 function renderYear(el,Y,months,sel){
  const sts=months.map(m=>({m,st:statement(m)}));
